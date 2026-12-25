@@ -53,7 +53,7 @@ export async function logout() {
 // Nach dem Abmelden bleibt nichts Persönliches auf dem Gerät.
 export const forget = async () => void ('caches' in window && (await caches.delete('data')));
 export const addBook = (book: Partial<Book>) => send<Book>('POST', '/books', book);
-export const changeBook = (id: number, change: Partial<Book>, keepalive = false) => send<Book>('PATCH', `/books/${id}`, change, keepalive);
+export const changeBook = (id: number, change: Partial<Book> & { base: Record<string, string[]> }, keepalive = false) => send<Book>('PATCH', `/books/${id}`, change, keepalive);
 export const removeBook = (id: number) => send('DELETE', `/books/${id}`);
 export const search = (q: string) => send<Hit[]>('GET', `/search?q=${encodeURIComponent(q)}`);
 export const listUsers = () => send<{ id: number; name: string }[]>('GET', '/users');

@@ -46,7 +46,11 @@ export function App() {
       saver.start(next.user.name, (book) => {
         saves.current++;
         setState((s) => s && { ...s, books: s.books.map((b) => (b.id === book.id ? book : b)) });
-      });
+        // Statistik und Offline-Stand nachziehen.
+        const now = saves.current;
+        loadState().then((s) => !s.offline && s.user.name === next.user.name && now === saves.current && setState(s), () => {});
+      }, () => void reload());
+      if (!next.offline) saver.dropGone(next.books);
       setState(next);
       setError('');
       if (!next.offline && saver.openIds().length) void saver.flush();
@@ -102,7 +106,7 @@ export function App() {
   else view = <ShelfView books={state.books} />;
 
   const signedIn = !!state && !invite;
-  const stuck = signedIn ? state.books.filter((b) => b !== book && saver.errorOf(b.id)) : [];
+  const stuck = signedIn ? state.books.filter((b) => b !== book && (saver.errorOf(b.id) || saver.conflictsOf(b.id).length)) : [];
   const active = NAV.some(([key]) => key === page) ? page : page === 'konto' ? '' : 'regal';
   return (
     <div className="app">

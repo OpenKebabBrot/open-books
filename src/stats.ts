@@ -6,10 +6,16 @@ type Read = { day: string; pages: number };
 export function readPages(books: Book[], log: LogEntry[]): Read[] {
   const known = new Map<number, number>();
   const finished = new Map(books.map((b) => [b.id, b.finished]));
-  // Was nach dem Beenden dazukam, ist erneutes Lesen und zählt extra.
-  for (const l of log) if (l.day <= (finished.get(l.book) ?? '9999')) known.set(l.book, (known.get(l.book) ?? 0) + l.pages);
+  const reads: Read[] = [];
+  for (const { book, day, pages, again = 0 } of log) {
+    const end = finished.get(book);
+    const first = pages - again;
+    known.set(book, (known.get(book) ?? 0) + first);
+    // Erst nach dem Enddatum eingetragen: spätestens am Enddatum gelesen. Erneutes Lesen zählt am Tag selbst.
+    if (day) reads.push({ day: end && end < day ? end : day, pages: first }, { day, pages: again });
+  }
   return [
-    ...log.filter((l) => l.day).map(({ day, pages }) => ({ day, pages })),
+    ...reads,
     ...books.flatMap((b) => (b.finished && b.pages ? [{ day: b.finished, pages: Math.max(0, b.pages - (known.get(b.id) ?? 0)) }] : [])),
   ];
 }

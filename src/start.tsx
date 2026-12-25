@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { checkInvite, login, register } from './api.ts';
+import * as saver from './saver.ts';
 import { Field, go, message } from './ui.tsx';
 
 export function Start({ invite, onSwitch, onDone }: { invite?: string; onSwitch: () => void; onDone: () => Promise<void> }) {
@@ -19,6 +20,7 @@ export function Start({ invite, onSwitch, onDone }: { invite?: string; onSwitch:
     event.preventDefault();
     setBusy(true);
     setError('');
+    const before = saver.stop();
     try {
       if (invite) {
         await register(invite, name, password);
@@ -30,6 +32,7 @@ export function Start({ invite, onSwitch, onDone }: { invite?: string; onSwitch:
         await onDone();
       }
     } catch (e) {
+      if (before) saver.start(before);
       setError(message(e));
     }
     setBusy(false);

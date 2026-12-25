@@ -20,7 +20,8 @@ export type Book = {
   cover: string | null;
 };
 // day = '' heißt: schon vor dem Eintragen gelesen, zählt in keinem Zeitraum.
-export type LogEntry = { book: number; day: string; pages: number };
+// again = so viele der Seiten gehören zum erneuten Lesen nach dem Beenden.
+export type LogEntry = { book: number; day: string; pages: number; again?: number };
 
 export function openDb(dir: string) {
   mkdirSync(join(dir, 'covers'), { recursive: true });
@@ -45,8 +46,9 @@ export function openDb(dir: string) {
     CREATE INDEX IF NOT EXISTS books_user ON books (user);
     CREATE TABLE IF NOT EXISTS log (
       book INTEGER NOT NULL REFERENCES books ON DELETE CASCADE, day TEXT NOT NULL, pages INTEGER NOT NULL,
-      PRIMARY KEY (book, day));
+      again INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (book, day));
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('log') WHERE name = 'again'").get()) db.exec('ALTER TABLE log ADD COLUMN again INTEGER NOT NULL DEFAULT 0');
   return db;
 }
 

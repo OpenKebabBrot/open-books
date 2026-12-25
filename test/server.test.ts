@@ -7,7 +7,10 @@ import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server/app.ts';
 import { createInvite } from '../server/auth.ts';
+import { today } from '../server/books.ts';
 import { dailyBackup, openDb } from '../server/db.ts';
+import { print } from '../server/print.ts';
+import { stats } from '../src/stats.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'open-books-'));
 const db = openDb(dir);
@@ -92,9 +95,53 @@ test('Bücher: Seitenstand, Prüfungen, Löschen', async () => {
   await call(c, 'PATCH', `/books/${book.id}`, { finished: '2026-03-01', page: 100 });
   const { data: { log } } = await call(c, 'GET', '/state');
   await call(c, 'PATCH', `/books/${book.id}`, { finished: '2099-01-01', page: 5 });
-  assert.deepEqual((await call(c, 'GET', '/state')).data.log, log.filter((l: any) => l.day === '').concat([{ book: book.id, day: log[1].day, pages: 1 }]));
+  assert.deepEqual((await call(c, 'GET', '/state')).data.log, log.filter((l: any) => l.day === '').concat([{ book: book.id, day: log[1].day, pages: 1, again: 1 }]));
   assert.equal((await call(c, 'DELETE', `/books/${book.id}`)).status, 200);
   assert.deepEqual((await call(c, 'GET', '/state')).data.log, []);
+});
+
+test('überholte Änderungen überschreiben nichts', async () => {
+  const c = await join_('Finn');
+  const { data: b } = await call(c, 'POST', '/books', { title: 'Momo', notes: 'alt' });
+  const patch = (body: object) => call(c, 'PATCH', `/books/${b.id}`, body);
+  assert.equal((await patch({ notes: 'neu', base: { notes: [print('alt')] } })).status, 200);
+  assert.equal((await patch({ notes: 'neu', base: { notes: [print('alt')] } })).status, 200); // doppelt angekommen
+  assert.equal((await patch({ notes: 'veraltet', rating: 3, base: { notes: [print('alt')], rating: [print(0)] } })).status, 409);
+  const { data: state } = await call(c, 'GET', '/state');
+  assert.deepEqual([state.books[0].notes, state.books[0].rating], ['neu', 0]);
+  assert.equal((await patch({ title: 'Der ' })).data.title, 'Der '); // Leerzeichen beim Tippen
+});
+
+test('Enddatum verschieben zählt nichts doppelt und lässt sich zurücknehmen', async () => {
+  const c = await join_('Gina');
+  const { data: b } = await call(c, 'POST', '/books', { title: 'Momo', pages: 400, shelf: 'reading' });
+  const total = async (year: string) => {
+    const { data } = await call(c, 'GET', '/state');
+    return stats(data.books, data.log, year).pages;
+  };
+  const day = today();
+  await call(c, 'PATCH', `/books/${b.id}`, { page: 400 });
+  await call(c, 'PATCH', `/books/${b.id}`, { shelf: 'read', finished: day });
+  await call(c, 'PATCH', `/books/${b.id}`, { finished: '2020-12-20' });
+  assert.deepEqual([await total('2020'), await total(day.slice(0, 4))], [400, 0]);
+  await call(c, 'PATCH', `/books/${b.id}`, { page: 0 });
+  await call(c, 'PATCH', `/books/${b.id}`, { page: 30 });
+  assert.deepEqual([await total('2020'), await total(day.slice(0, 4))], [400, 30]); // erneutes Lesen
+  await call(c, 'PATCH', `/books/${b.id}`, { page: 0 });
+  await call(c, 'PATCH', `/books/${b.id}`, { finished: day });
+  assert.deepEqual([await total('2020'), await total(day.slice(0, 4))], [0, 400]);
+});
+
+test('Datenbank der ersten Version wird erweitert', () => {
+  const old = mkdtempSync(join(tmpdir(), 'open-books-alt-'));
+  const first = new DatabaseSync(join(old, 'books.db'));
+  first.exec("CREATE TABLE log (book INTEGER NOT NULL, day TEXT NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (book, day)); INSERT INTO log VALUES (1, '2026-01-01', 7)");
+  first.close();
+  openDb(old).close();
+  const db2 = openDb(old);
+  assert.deepEqual({ ...db2.prepare('SELECT * FROM log').get() }, { book: 1, day: '2026-01-01', pages: 7, again: 0 });
+  db2.close();
+  rmSync(old, { recursive: true });
 });
 
 test('fremde Seiten und kaputte Anfragen werden abgelehnt', async () => {
@@ -134,6 +181,20 @@ test('viele gleichzeitige Anmeldungen stauen sich nicht', async () => {
   const results = await Promise.allSettled(Array.from({ length: 20 }, () => hashPassword('x')));
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 8);
   await hashPassword('x');
+  // Überlastung zählt nicht als falsches Passwort.
+  await join_('Hanna');
+  const login = () => call({ cookie: '' }, 'POST', '/login', { name: 'Hanna', password: 'geheim123' });
+  const own = createApp(db, dir).http; // eigene Zähler, der Test oben hat die Adresse gesperrt
+  await new Promise<void>((r) => own.listen(0, '127.0.0.1', r));
+  const shared = base;
+  base = `http://127.0.0.1:${(own.address() as AddressInfo).port}`;
+  const load = Array.from({ length: 8 }, () => hashPassword('x'));
+  for (let i = 0; i < 12; i++) assert.equal((await login()).status, 503);
+  await Promise.all(load);
+  assert.equal((await login()).status, 200);
+  base = shared;
+  own.close();
+  own.closeAllConnections();
 });
 
 test('Backup ist lesbar und behält 14 Tage', async () => {

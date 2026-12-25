@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { SHELVES, type Book, type LogEntry, type Shelf } from './db.ts';
 import { Fail } from './fail.ts';
 import { COVER, toIsbn13 } from './lookup.ts';
-
+import { print } from './print.ts';
 
 const MAX_BOOKS = 5000;
 const FIELDS = ['isbn', 'title', 'author', 'pages', 'shelf', 'page', 'started', 'finished', 'rating', 'notes', 'color', 'cover'] as const;
@@ -38,11 +38,12 @@ const CHECK: { [K in (typeof FIELDS)[number]]: (v: unknown) => Book[K] } = {
     return isbn;
   }),
   title: (v) => {
-    const s = text('Titel', 300)(v).trim();
-    if (!s) throw new Fail(400, 'Der Titel fehlt.');
+    // Unverändert speichern: ein Leerzeichen am Ende gehört beim Tippen dazu.
+    const s = text('Titel', 300)(v);
+    if (!s.trim()) throw new Fail(400, 'Der Titel fehlt.');
     return s;
   },
-  author: (v) => text('Autor', 200)(v).trim(),
+  author: (v) => text('Autor', 200)(v),
   pages: orNull(int('Seitenzahl', 1, 20_000)),
   shelf: (v) => {
     if (!SHELVES.includes(v as Shelf)) throw new Fail(400, 'Dieses Regal gibt es nicht.');
@@ -69,28 +70,39 @@ const COLUMNS = `id, ${FIELDS.join(', ')}`;
 export const listBooks = (db: DatabaseSync, user: number) =>
   db.prepare(`SELECT ${COLUMNS} FROM books WHERE user = ? ORDER BY id`).all(user) as unknown as Book[];
 export const listLog = (db: DatabaseSync, user: number) =>
-  db.prepare('SELECT l.book, l.day, l.pages FROM log l JOIN books b ON b.id = l.book WHERE b.user = ?').all(user) as unknown as LogEntry[];
+  db.prepare('SELECT l.book, l.day, l.pages, l.again FROM log l JOIN books b ON b.id = l.book WHERE b.user = ?').all(user) as unknown as LogEntry[];
 export function getBook(db: DatabaseSync, user: number, id: number): Book {
   const book = db.prepare(`SELECT ${COLUMNS} FROM books WHERE user = ? AND id = ?`).get(user, id);
   if (!book) throw new Fail(404, 'Dieses Buch gibt es nicht mehr.');
   return book as unknown as Book;
 }
 
-function addLog(db: DatabaseSync, book: number, day: string, pages: number) {
-  if (pages > 0) db.prepare('INSERT INTO log VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET pages = pages + excluded.pages').run(book, day, pages);
+function addLog(db: DatabaseSync, book: number, day: string, pages: number, again = false) {
+  if (pages > 0)
+    db.prepare('INSERT INTO log (book, day, pages, again) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET pages = pages + excluded.pages, again = again + excluded.again').run(book, day, pages, again ? pages : 0);
 }
 
 // Seitenstand nach unten korrigiert: zuletzt gezählte Seiten zurücknehmen.
 // Bei einem beendeten Buch beginnt erneutes Lesen, das erste Lesen bleibt gezählt.
 function takeBack(db: DatabaseSync, book: Book, pages: number) {
-  const entries = db.prepare('SELECT day, pages FROM log WHERE book = ? AND day > ? ORDER BY day DESC').all(book.id, book.finished ?? '-') as { day: string; pages: number }[];
-  const before = book.finished ? undefined : (db.prepare("SELECT day, pages FROM log WHERE book = ? AND day = ''").get(book.id) as { day: string; pages: number } | undefined);
-  for (const entry of before ? [...entries, before] : entries) {
-    const taken = Math.min(pages, entry.pages);
-    db.prepare('UPDATE log SET pages = pages - ? WHERE book = ? AND day = ?').run(taken, book.id, entry.day);
+  const count = book.finished ? 'again' : 'pages';
+  const entries = db.prepare(`SELECT day, ${count} n FROM log WHERE book = ? AND ${count} > 0 ORDER BY day DESC`).all(book.id) as { day: string; n: number }[];
+  for (const { day, n } of entries) {
+    const taken = Math.min(pages, n);
+    db.prepare(`UPDATE log SET pages = pages - ?, again = ${book.finished ? 'again - ?' : 'max(0, again - ?)'} WHERE book = ? AND day = ?`).run(taken, taken, book.id, day);
     pages -= taken;
   }
   db.prepare('DELETE FROM log WHERE book = ? AND pages = 0').run(book.id);
+}
+
+// Hat ein anderes Gerät das Feld inzwischen geändert, wird nichts überschrieben.
+function checkBase(old: Book, input: Record<string, unknown>) {
+  const base = input.base as Record<string, unknown> | undefined;
+  for (const field of FIELDS) {
+    const known = Object.hasOwn(input, field) ? base?.[field] : undefined;
+    if (Array.isArray(known) && ![...known, print(input[field])].includes(print(old[field])))
+      throw new Fail(409, 'Das wurde inzwischen auf einem anderen Gerät geändert.');
+  }
 }
 
 function transaction<T>(db: DatabaseSync, run: () => T): T {
@@ -107,6 +119,8 @@ function transaction<T>(db: DatabaseSync, run: () => T): T {
 
 export function addBook(db: DatabaseSync, user: number, input: Record<string, unknown>): Book {
   const book = merge(EMPTY, { title: '', ...input });
+  book.title = book.title.trim();
+  book.author = book.author.trim();
   const { n } = db.prepare('SELECT count(*) n FROM books WHERE user = ?').get(user) as { n: number };
   if (n >= MAX_BOOKS) throw new Fail(400, 'Das Regal ist voll.');
   return transaction(db, () => {
@@ -120,11 +134,12 @@ export function addBook(db: DatabaseSync, user: number, input: Record<string, un
 
 export function changeBook(db: DatabaseSync, user: number, id: number, input: Record<string, unknown>): Book {
   const old = getBook(db, user, id);
+  checkBase(old, input);
   const book = merge(old, input);
   return transaction(db, () => {
     db.prepare(`UPDATE books SET ${FIELDS.map((f) => `${f} = ?`).join(', ')} WHERE id = ? AND user = ?`).run(...FIELDS.map((f) => book[f]), id, user);
     if (book.page < old.page) takeBack(db, old, old.page - book.page);
-    else addLog(db, id, today(), book.page - old.page);
+    else addLog(db, id, today(), book.page - old.page, !!old.finished && !!book.finished);
     return getBook(db, user, id);
   });
 }

@@ -1417,3 +1417,16 @@ button:disabled {
     font-size: 10px;
   }
 }
+
+/* Bleibt beim Tippen weiter unten sichtbar. */
+.conflict {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  max-height: 45vh;
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid var(--cherry);
+  border-radius: 14px;
+  background: var(--surface);
+}

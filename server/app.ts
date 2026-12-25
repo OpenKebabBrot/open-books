@@ -72,7 +72,7 @@ export function createApp(db: DatabaseSync, dir: string, proxy?: string) {
     if (existsSync(file)) return readFile(file);
     let job = loading.get(ref);
     if (!job) {
-      if (newCovers.full(String(user)) || loading.size >= 10 || (ref.startsWith('isbn-') && isbnCovers.full('all'))) throw new Fail(503, 'Cover kommt später.');
+      if (newCovers.full(String(user)) || loading.size >= 25 || (ref.startsWith('isbn-') && isbnCovers.full('all'))) throw new Fail(503, 'Cover kommt später.');
       newCovers.hit(String(user));
       if (ref.startsWith('isbn-')) isbnCovers.hit('all');
       job = fetchCover(ref)
@@ -112,7 +112,13 @@ export function createApp(db: DatabaseSync, dir: string, proxy?: string) {
       wrong.hit(ip);
       wrongName.hit(key);
       const user = db.prepare('SELECT id, password FROM users WHERE key = ?').get(key) as { id: number; password: string } | undefined;
-      if (!(await auth.checkPassword(given, user?.password))) throw new Fail(401, 'Name oder Passwort stimmt nicht.');
+      const right = await auth.checkPassword(given, user?.password).catch((e) => {
+        // Überlastung ist kein falsches Passwort.
+        wrong.undo(ip);
+        wrongName.undo(key);
+        throw e;
+      });
+      if (!right) throw new Fail(401, 'Name oder Passwort stimmt nicht.');
       wrong.undo(ip);
       wrongName.clear(key);
       res.setHeader('set-cookie', cookie(auth.createSession(db, user!.id), auth.SESSION_DAYS));

@@ -95,7 +95,7 @@ test('Bücher: Seitenstand, Prüfungen, Löschen', async () => {
   await call(c, 'PATCH', `/books/${book.id}`, { finished: '2026-03-01', page: 100 });
   const { data: { log } } = await call(c, 'GET', '/state');
   await call(c, 'PATCH', `/books/${book.id}`, { finished: '2099-01-01', page: 5 });
-  assert.deepEqual((await call(c, 'GET', '/state')).data.log, log.filter((l: any) => l.day === '').concat([{ book: book.id, day: log[1].day, pages: 1, again: 1 }]));
+  assert.deepEqual((await call(c, 'GET', '/state')).data.log, log.map((l: any) => ({ ...l, again: 0 })));
   assert.equal((await call(c, 'DELETE', `/books/${book.id}`)).status, 200);
   assert.deepEqual((await call(c, 'GET', '/state')).data.log, []);
 });
@@ -132,14 +132,23 @@ test('Enddatum verschieben zählt nichts doppelt und lässt sich zurücknehmen',
   assert.deepEqual([await total('2020'), await total(day.slice(0, 4))], [0, 400]);
 });
 
+test('versehentlich beendet, weitergelesen, Datum richtiggestellt', async () => {
+  const c = await join_('Ida');
+  const { data: b } = await call(c, 'POST', '/books', { title: 'Momo', pages: 500, shelf: 'reading' });
+  for (const change of [{ page: 100 }, { shelf: 'read', finished: '2020-10-10' }, { shelf: 'reading' }, { page: 500 }, { shelf: 'read' }, { finished: today() }])
+    await call(c, 'PATCH', `/books/${b.id}`, change);
+  const { data } = await call(c, 'GET', '/state');
+  assert.equal(stats(data.books, data.log, today().slice(0, 4)).pages, 500);
+});
+
 test('Datenbank der ersten Version wird erweitert', () => {
   const old = mkdtempSync(join(tmpdir(), 'open-books-alt-'));
   const first = new DatabaseSync(join(old, 'books.db'));
-  first.exec("CREATE TABLE log (book INTEGER NOT NULL, day TEXT NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (book, day)); INSERT INTO log VALUES (1, '2026-01-01', 7)");
+  first.exec("CREATE TABLE books (id INTEGER PRIMARY KEY, user INTEGER, finished TEXT); INSERT INTO books VALUES (1, 1, '2025-03-01'); CREATE TABLE log (book INTEGER NOT NULL, day TEXT NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (book, day)); INSERT INTO log VALUES (1, '2025-02-01', 5), (1, '2026-01-01', 7)");
   first.close();
   openDb(old).close();
   const db2 = openDb(old);
-  assert.deepEqual({ ...db2.prepare('SELECT * FROM log').get() }, { book: 1, day: '2026-01-01', pages: 7, again: 0 });
+  assert.deepEqual(db2.prepare('SELECT pages, again FROM log ORDER BY day').all().map((l) => ({ ...l })), [{ pages: 5, again: 0 }, { pages: 7, again: 7 }]);
   db2.close();
   rmSync(old, { recursive: true });
 });

@@ -138,6 +138,7 @@ export function changeBook(db: DatabaseSync, user: number, id: number, input: Re
   const book = merge(old, input);
   return transaction(db, () => {
     db.prepare(`UPDATE books SET ${FIELDS.map((f) => `${f} = ?`).join(', ')} WHERE id = ? AND user = ?`).run(...FIELDS.map((f) => book[f]), id, user);
+    if (book.finished !== old.finished) db.prepare('UPDATE log SET again = 0 WHERE book = ? AND (? IS NULL OR day <= ?)').run(id, book.finished, book.finished);
     if (book.page < old.page) takeBack(db, old, old.page - book.page);
     else addLog(db, id, today(), book.page - old.page, !!old.finished && !!book.finished);
     return getBook(db, user, id);

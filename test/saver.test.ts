@@ -136,3 +136,25 @@ test('Kontowechsel und fremde Anmeldung lassen offene Änderungen liegen', async
   a.dropGone([]); // Stand desselben Kontos ohne das Buch
   assert.deepEqual([a.openIds(), kept.size], [[], 0]);
 });
+
+test('offene Änderung aus der ersten Version wird übernommen', async () => {
+  kept.set('pending:Anna', JSON.stringify({ 1: { notes: 'von früher' } }));
+  server.notes = 'inzwischen anders';
+  const a = await device();
+  await a.flush();
+  assert.deepEqual([a.changes(1).notes, a.conflictsOf(1), kept.has('pending:Anna')], ['von früher', ['notes'], false]);
+});
+
+test('Hintergrund-Speichern räumt die alte Fehlermeldung weg', async () => {
+  const a = await device();
+  mode = 'weg';
+  a.save(1, { notes: 'x' }, book());
+  await a.flush();
+  assert.notEqual(a.errorOf(1), '');
+  mode = 'ok';
+  doc.visibilityState = 'hidden';
+  doc.dispatchEvent(new Event('visibilitychange'));
+  doc.visibilityState = 'visible';
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([server.notes, a.errorOf(1), a.openIds()], ['x', '', []]);
+});

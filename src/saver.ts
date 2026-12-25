@@ -5,7 +5,8 @@ import { print } from '../server/print.ts';
 
 type Change = Partial<Book>;
 // base: Fingerabdrücke der Werte, die der Server haben darf, ohne dass wir Fremdes überschreiben.
-type Entry = { value: unknown; base: string[]; conflict?: boolean };
+type Entry = { value: unknown; base: string[]; conflict?: boolean; seq?: number };
+let seq = 0;
 let owner = '';
 let pending: Record<number, Record<string, Entry>> = {};
 let errors: Record<number, string> = {};
@@ -59,6 +60,14 @@ export function start(name: string, saved = onSaved, stale = onStale) {
   if (owner === name) return;
   stop();
   owner = name;
+  try {
+    // Offenes aus der ersten Version übernehmen.
+    for (const [id, change] of Object.entries(JSON.parse(localStorage.getItem(`pending:${name}`) ?? '{}') as Record<string, Change>))
+      for (const [field, value] of Object.entries(change)) localStorage.setItem(slot(Number(id), field), JSON.stringify({ value, base: [] }));
+    localStorage.removeItem(`pending:${name}`);
+  } catch (e) {
+    console.error(e);
+  }
   for (const key of slots(prefix(name))) {
     const [id, field] = key.slice(prefix(name).length).split(':');
     try {
@@ -128,28 +137,31 @@ export function resolve(id: number, book: Book, mine: boolean) {
 function prepare(id: number, fields: string[]) {
   const base: Record<string, string[]> = {};
   const change: Record<string, unknown> = {};
+  const mine = ++seq;
   for (const field of fields) {
     const entry = pending[id][field];
     base[field] = entry.base;
+    entry.seq = mine;
     change[field] = entry.value;
     const sent = print(entry.value);
     if (!entry.base.includes(sent)) entry.base = [...entry.base, sent];
     store(id, field);
   }
-  return { change, body: { ...change, base } };
+  return { change, body: { ...change, base }, mine };
 }
 
-function confirmed(id: number, change: Record<string, unknown>, book: Book) {
+function confirmed(id: number, change: Record<string, unknown>, book: Book, mine: number) {
   onSaved(book);
   for (const [field, value] of Object.entries(change)) {
     const entry = pending[id]?.[field];
-    if (!entry) continue;
+    if (!entry || entry.seq !== mine) continue;
     if (same(entry.value, value)) forgetField(id, field);
     else {
       entry.base = [print(value)];
       store(id, field);
     }
   }
+  if (!pending[id]) delete errors[id];
   update();
 }
 
@@ -163,10 +175,10 @@ async function sendBook(id: number) {
   update();
   let stale = false;
   const attempt = async (part: string[]) => {
-    const { change, body } = prepare(id, part);
+    const { change, body, mine } = prepare(id, part);
     try {
       const book = await changeBook(id, body);
-      if (owner === user) confirmed(id, change, book);
+      if (owner === user) confirmed(id, change, book, mine);
     } catch (e) {
       if (owner !== user) return;
       const status = e instanceof ApiError ? e.status : 0;
@@ -214,7 +226,7 @@ document.addEventListener('visibilitychange', () => {
   for (const id of openIds()) {
     const fields = sendable(id);
     if (!fields.length) continue;
-    const { change, body } = prepare(id, fields);
-    changeBook(id, body, true).then((book) => owner === user && confirmed(id, change, book), () => {});
+    const { change, body, mine } = prepare(id, fields);
+    changeBook(id, body, true).then((book) => owner === user && confirmed(id, change, book, mine), () => {});
   }
 });

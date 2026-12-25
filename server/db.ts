@@ -48,7 +48,8 @@ export function openDb(dir: string) {
       book INTEGER NOT NULL REFERENCES books ON DELETE CASCADE, day TEXT NOT NULL, pages INTEGER NOT NULL,
       again INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (book, day));
   `);
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('log') WHERE name = 'again'").get()) db.exec('ALTER TABLE log ADD COLUMN again INTEGER NOT NULL DEFAULT 0');
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('log') WHERE name = 'again'").get()) db.exec(`BEGIN; ALTER TABLE log ADD COLUMN again INTEGER NOT NULL DEFAULT 0;
+    UPDATE log SET again = pages WHERE day > (SELECT finished FROM books WHERE books.id = log.book); COMMIT`);
   return db;
 }
 

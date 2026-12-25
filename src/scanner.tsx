@@ -16,6 +16,14 @@ export default function Scanner({ onIsbn }: { onIsbn: (isbn: string) => void }) 
   found.current = onIsbn;
   const [message, setMessage] = useState('Kamera startet …');
 
+  // iOS hält die Kamera an, wenn die App im Hintergrund ist: danach neu starten.
+  const [run, setRun] = useState(0);
+  useEffect(() => {
+    const onChange = () => void (document.visibilityState === 'visible' && setRun((n) => n + 1));
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+
   useEffect(() => {
     let stopped = false;
     let stream: MediaStream | undefined;
@@ -55,7 +63,7 @@ export default function Scanner({ onIsbn }: { onIsbn: (isbn: string) => void }) 
       stop();
     });
     return stop;
-  }, []);
+  }, [run]);
 
   return (
     <div className="camera">

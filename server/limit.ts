@@ -26,6 +26,10 @@ export function limiter(max: number, windowMs: number) {
       if (h) h.n++;
       else hits.set(key, { n: 1, until: now + windowMs });
     },
+    undo(key: string) {
+      const h = hits.get(key);
+      if (h) h.n--;
+    },
     clear: (key: string) => void hits.delete(key),
     sweep(now = Date.now()) {
       for (const [key, h] of hits) if (h.until <= now) hits.delete(key);

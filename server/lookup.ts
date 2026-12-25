@@ -87,19 +87,22 @@ export function rank(query: string, hits: Hit[]): Hit[] {
     const extra = title.filter((w) => !wanted.includes(w)).length;
     return found * 10 - Math.min(extra, 8) * 0.5 + (h.pages ? 0.4 : 0) + (h.cover ? 0.2 : 0);
   };
-  const seen = new Set<string>();
+  const seen = new Map<string, Set<number | null>>(); // je Buch bis zu drei Ausgaben mit verschiedener Seitenzahl
   return hits
     .map((h) => ({ h, s: score(h) }))
     .sort((a, b) => b.s - a.s)
     .filter(({ h }) => {
       const id = `${words(h.title).join(' ')}|${words(h.author).sort().join(' ')}`;
-      return !seen.has(id) && seen.add(id);
+      const pages = seen.get(id) ?? new Set();
+      if (pages.has(h.pages) || pages.size >= 3 || (pages.size && !h.pages)) return false;
+      seen.set(id, pages.add(h.pages));
+      return true;
     })
     .slice(0, 20)
     .map(({ h }) => h);
 }
 
-export async function search(query: string): Promise<Hit[]> {
+export async function search(query: string, hasCover: (ref: string) => Promise<boolean>): Promise<Hit[]> {
   const isbn = toIsbn13(query);
   const terms = words(query);
   if (!isbn && !terms.length) return [];
@@ -115,7 +118,7 @@ export async function search(query: string): Promise<Hit[]> {
   if (!found.length) return [];
   // Das Cover genau dieser Ausgabe, sonst irgendeins vom selben Werk (oft fremdsprachig).
   const exact = `isbn-${isbn}`;
-  const cover = (await fetchCover(exact).catch(() => null)) ? exact : (found.find((h) => h.cover?.startsWith('id-'))?.cover ?? null);
+  const cover = (await hasCover(exact).catch(() => false)) ? exact : (found.find((h) => h.cover?.startsWith('id-'))?.cover ?? null);
   return [{
     isbn,
     title: found[0].title,
@@ -126,7 +129,7 @@ export async function search(query: string): Promise<Hit[]> {
 }
 
 export const COVER = /^(id-\d{1,12}|isbn-97[89]\d{10})$/;
-const MAX_COVER = 2 * 1024 * 1024;
+const MAX_COVER = 1024 * 1024;
 export async function fetchCover(ref: string): Promise<Buffer | null> {
   const [kind, value] = ref.split('-');
   const res = await fetch(`https://covers.openlibrary.org/b/${kind}/${value}-L.jpg?default=false`, { headers: HEADERS, signal: AbortSignal.timeout(15_000) });

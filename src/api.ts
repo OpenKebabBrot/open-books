@@ -12,7 +12,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call(method: string, path: string, body?: object) {
+async function call(method: string, path: string, body?: object, keepalive = false) {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
@@ -20,24 +20,32 @@ async function call(method: string, path: string, body?: object) {
       headers: body && { 'content-type': 'application/json' },
       body: body && JSON.stringify(body),
       signal: AbortSignal.timeout(25_000),
+      keepalive,
     });
   } catch {
-    throw new ApiError(0, 'Keine Verbindung. Das wurde nicht gespeichert.');
+    throw new ApiError(0, 'Keine Verbindung.');
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data.error ?? 'Das hat nicht geklappt.');
   return { data, offline: res.headers.has('x-offline') };
 }
 
-const send = async <T>(method: string, path: string, body?: object): Promise<T> => (await call(method, path, body)).data;
+const send = async <T>(method: string, path: string, body?: object, keepalive = false): Promise<T> => (await call(method, path, body, keepalive)).data;
 
 export async function loadState(): Promise<State> {
   const { data, offline } = await call('GET', '/state');
   return { ...data, offline };
 }
-export const login = (name: string, password: string) => send('POST', '/login', { name, password });
+// Zwischengespeichertes gehört zum vorigen Konto.
+export async function login(name: string, password: string) {
+  await send('POST', '/login', { name, password });
+  await forget();
+}
 export const checkInvite = (token: string) => send<{ name: string | null }>('POST', '/invite', { token });
-export const register = (token: string, name: string, password: string) => send('POST', '/register', { token, name, password });
+export async function register(token: string, name: string, password: string) {
+  await send('POST', '/register', { token, name, password });
+  await forget();
+}
 export async function logout() {
   await send('POST', '/logout', {});
   await forget();
@@ -45,7 +53,7 @@ export async function logout() {
 // Nach dem Abmelden bleibt nichts Persönliches auf dem Gerät.
 export const forget = async () => void ('caches' in window && (await caches.delete('data')));
 export const addBook = (book: Partial<Book>) => send<Book>('POST', '/books', book);
-export const changeBook = (id: number, change: Partial<Book>) => send<Book>('PATCH', `/books/${id}`, change);
+export const changeBook = (id: number, change: Partial<Book>, keepalive = false) => send<Book>('PATCH', `/books/${id}`, change, keepalive);
 export const removeBook = (id: number) => send('DELETE', `/books/${id}`);
 export const search = (q: string) => send<Hit[]>('GET', `/search?q=${encodeURIComponent(q)}`);
 export const listUsers = () => send<{ id: number; name: string }[]>('GET', '/users');

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, forget, loadState, type State } from './api.ts';
 import { Account } from './account.tsx';
 import { AddView } from './add.tsx';
 import { BookView } from './book.tsx';
+import * as saver from './saver.ts';
 import { ShelfView } from './shelfview.tsx';
 import { Start } from './start.tsx';
 import { StatsView } from './statsview.tsx';
@@ -30,10 +31,25 @@ export function App() {
   const [path, setPath] = useState(route);
   const [theme, toggleTheme] = useTheme();
 
+  const saves = useRef(0);
+  saver.useSaver();
+
   const reload = useCallback(async () => {
     try {
-      setState(await loadState());
+      let next: State;
+      let before;
+      // Wurde währenddessen etwas gespeichert, ist die Antwort schon wieder alt.
+      do {
+        before = saves.current;
+        next = await loadState();
+      } while (before !== saves.current);
+      saver.start(next.user.name, (book) => {
+        saves.current++;
+        setState((s) => s && { ...s, books: s.books.map((b) => (b.id === book.id ? book : b)) });
+      });
+      setState(next);
       setError('');
+      if (!next.offline && saver.openIds().length) void saver.flush();
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         await forget();
@@ -45,6 +61,7 @@ export function App() {
   useEffect(() => {
     void reload();
     const onHash = () => {
+      if (route() === 'statistik') void saver.flush().then(reload);
       setPath(route());
       window.scrollTo(0, 0);
     };
@@ -60,12 +77,23 @@ export function App() {
     };
   }, [reload]);
 
+  // Vorlesehilfen sollen nach einem Wechsel bei der neuen Ansicht beginnen.
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) return void (first.current = false);
+    const heading = document.querySelector<HTMLElement>('main h1');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  }, [path]);
+
   const invite = path.startsWith('einladung=') ? path.slice(10) : undefined;
   const [page, id] = path.split('/');
   const book = page === 'buch' ? state?.books.find((b) => b.id === Number(id)) : undefined;
 
   let view;
-  if (invite || state === null) view = <Start key={invite} invite={invite} onDone={reload} />;
+  if (invite || state === null) view = <Start key={invite} invite={invite} onSwitch={() => setState(undefined)} onDone={reload} />;
   else if (!state) view = error ? <><p className="error" role="alert">{error}</p><button className="primary" onClick={reload}>Erneut versuchen</button></> : <p className="sub" role="status">Lädt …</p>;
   else if (book) view = <BookView key={book.id} book={book} offline={state.offline} onChange={reload} />;
   else if (page === 'neu') view = <AddView books={state.books} offline={state.offline} onChange={reload} />;
@@ -74,6 +102,7 @@ export function App() {
   else view = <ShelfView books={state.books} />;
 
   const signedIn = !!state && !invite;
+  const stuck = signedIn ? state.books.filter((b) => b !== book && saver.errorOf(b.id)) : [];
   const active = NAV.some(([key]) => key === page) ? page : page === 'konto' ? '' : 'regal';
   return (
     <div className="app">
@@ -90,6 +119,7 @@ export function App() {
         </div>
       </header>
       {signedIn && (state.offline || error) && <p className="banner" role="status">Keine Verbindung. Du kannst alles ansehen, aber gerade nichts ändern.</p>}
+      {stuck.map((b) => <p key={b.id} className="banner" role="status">Eine Änderung an „{b.title}“ ist noch nicht gespeichert. <button className="text-btn" type="button" onClick={() => go(`buch/${b.id}`)}>Ansehen</button></p>)}
       <main>{view}</main>
       {signedIn && (
         <nav className="bottom-nav" aria-label="Hauptnavigation">

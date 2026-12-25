@@ -5,10 +5,12 @@ type Read = { day: string; pages: number };
 // Seiten kommen aus dem Seitenstand; was bis zum Ende fehlt, zählt am Tag des Beendens.
 export function readPages(books: Book[], log: LogEntry[]): Read[] {
   const known = new Map<number, number>();
-  for (const l of log) known.set(l.book, (known.get(l.book) ?? 0) + l.pages);
+  const finished = new Map(books.map((b) => [b.id, b.finished]));
+  // Was nach dem Beenden dazukam, ist erneutes Lesen und zählt extra.
+  for (const l of log) if (l.day <= (finished.get(l.book) ?? '9999')) known.set(l.book, (known.get(l.book) ?? 0) + l.pages);
   return [
     ...log.filter((l) => l.day).map(({ day, pages }) => ({ day, pages })),
-    ...books.flatMap((b) => (b.shelf === 'read' && b.finished && b.pages ? [{ day: b.finished, pages: Math.max(0, b.pages - (known.get(b.id) ?? 0)) }] : [])),
+    ...books.flatMap((b) => (b.finished && b.pages ? [{ day: b.finished, pages: Math.max(0, b.pages - (known.get(b.id) ?? 0)) }] : [])),
   ];
 }
 
@@ -16,7 +18,7 @@ const sum = (reads: Read[]) => Math.max(0, reads.reduce((n, r) => n + r.pages, 0
 
 // period: "2026-12" oder "2026"
 export function stats(books: Book[], log: LogEntry[], period: string) {
-  const done = books.filter((b) => b.shelf === 'read' && b.finished?.startsWith(period));
+  const done = books.filter((b) => b.finished?.startsWith(period));
   const reads = readPages(books, log).filter((r) => r.day.startsWith(period));
   const month = period.length === 7;
   const bars = month

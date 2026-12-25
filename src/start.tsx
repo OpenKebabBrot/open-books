@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { checkInvite, login, register } from './api.ts';
 import { Field, go, message } from './ui.tsx';
 
-export function Start({ invite, onDone }: { invite?: string; onDone: () => Promise<void> }) {
+export function Start({ invite, onSwitch, onDone }: { invite?: string; onSwitch: () => void; onDone: () => Promise<void> }) {
   // undefined = wird geprüft, null = neues Konto, Text = neues Passwort für dieses Konto
   const [reset, setReset] = useState<string | null>();
   const [name, setName] = useState('');
@@ -22,9 +22,11 @@ export function Start({ invite, onDone }: { invite?: string; onDone: () => Promi
     try {
       if (invite) {
         await register(invite, name, password);
+        onSwitch();
         setCreated(reset ?? name.trim());
       } else {
         await login(name, password);
+        onSwitch();
         await onDone();
       }
     } catch (e) {

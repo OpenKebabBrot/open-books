@@ -1,15 +1,27 @@
 import { useEffect, useState } from 'react';
 import { createInvite, listUsers, logout, type State } from './api.ts';
+import * as saver from './saver.ts';
 import { message } from './ui.tsx';
 
 export function Account({ user, offline, onLogout }: { user: State['user']; offline: boolean; onLogout: () => void }) {
   const [error, setError] = useState('');
+  async function leave() {
+    await saver.flush();
+    if (saver.openIds().length && !confirm('Es gibt Änderungen, die noch nicht gespeichert sind. Trotzdem abmelden?')) return;
+    try {
+      await logout();
+      saver.dropAll();
+      onLogout();
+    } catch (e) {
+      setError(message(e));
+    }
+  }
   return (
     <>
       <div className="page-head"><div><p className="eyebrow">Konto</p><h1>{user.name}</h1></div></div>
       {user.admin && !offline && <Invites />}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="secondary full" type="button" disabled={offline} onClick={() => logout().then(onLogout, (e) => setError(message(e)))}>Abmelden</button>
+      <button className="secondary full" type="button" disabled={offline} onClick={leave}>Abmelden</button>
     </>
   );
 }
@@ -40,7 +52,7 @@ function Invites() {
       {error && <p className="error" role="alert">{error}</p>}
       <h2 style={{ marginTop: 24 }}>Passwort vergessen</h2>
       <ul className="account-list">
-        {users.map((u) => <li key={u.id}><span>{u.name}</span><button className="text-btn" type="button" onClick={() => create(u.id, u.name)}>Neuer Link</button></li>)}
+        {users.map((u) => <li key={u.id}><span>{u.name}</span><button className="text-btn" type="button" aria-label={`Neuer Link für ${u.name}`} onClick={() => create(u.id, u.name)}>Neuer Link</button></li>)}
       </ul>
     </section>
   );

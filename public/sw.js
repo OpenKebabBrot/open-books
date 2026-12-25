@@ -2,12 +2,22 @@
 const SHELL = 'shell';
 const DATA = 'data';
 
+const STATIC = ['/theme.js', '/manifest.webmanifest', '/icon-180.png'];
+
 async function saveShell(response) {
+  if (!response.ok) throw new Error(`Status ${response.status}`);
   const cache = await caches.open(SHELL);
   const html = await response.clone().text();
   const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
-  for (const url of assets) if (!(await cache.match(url))) await cache.add(url);
+  let isNew = false;
+  for (const url of assets)
+    if (!(await cache.match(url))) {
+      await cache.add(url);
+      isNew = true;
+    }
+  if (isNew) await cache.addAll(STATIC);
   await cache.put('/', response);
+  if (!isNew) return;
   // Alte Versionen wegräumen, aber erst wenn die neue vollständig da ist.
   for (const req of await cache.keys()) {
     const { pathname } = new URL(req.url);
@@ -21,7 +31,11 @@ self.addEventListener('install', (e) => {
 });
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
-const online = (request) => fetch(request, { signal: AbortSignal.timeout(6000) });
+async function online(request) {
+  const res = await fetch(request, { signal: AbortSignal.timeout(6000) });
+  if (res.status >= 500) throw new Error(`Status ${res.status}`); // Server weg: wie offline
+  return res;
+}
 
 async function page(event) {
   try {
@@ -59,8 +73,8 @@ async function first(event, name) {
 self.addEventListener('fetch', (e) => {
   const { pathname, origin } = new URL(e.request.url);
   if (e.request.method !== 'GET' || origin !== location.origin) return;
-  if (e.request.mode === 'navigate') e.respondWith(page(e));
+  if (e.request.mode === 'navigate' && pathname === '/') e.respondWith(page(e));
   else if (pathname === '/api/state') e.respondWith(state(e));
   else if (pathname.startsWith('/api/cover/')) e.respondWith(first(e, DATA));
-  else if (pathname.startsWith('/assets/')) e.respondWith(first(e, SHELL));
+  else if (pathname.startsWith('/assets/') || STATIC.includes(pathname)) e.respondWith(first(e, SHELL));
 });

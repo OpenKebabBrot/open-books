@@ -37,7 +37,7 @@ export function Cover({ book, className = 'cover' }: { book: Pick<Book, 'title' 
   const [missing, setMissing] = useState(false);
   useEffect(() => setMissing(false), [book.cover]);
   if (book.cover && !missing)
-    return <div className={`${className} has-image`}><img src={`/api/cover/${book.cover}`} alt={`Cover von ${book.title}`} onError={() => setMissing(true)} /></div>;
+    return <div className={`${className} has-image`}><img loading="lazy" src={`/api/cover/${book.cover}`} alt={`Cover von ${book.title}`} onError={() => setMissing(true)} /></div>;
   return (
     <div className={className} style={{ background: book.color, borderLeftColor: 'rgba(0,0,0,.3)' }} aria-hidden="true">
       {className === 'cover' && <><strong>{book.title}</strong><span>{book.author}</span></>}

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
+import { Fail } from './fail.ts';
 
 const derive = promisify<string, Buffer, number, object, Buffer>(scrypt);
 const OPTIONS = { N: 2 ** 16, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
@@ -8,11 +9,15 @@ const DAY = 24 * 60 * 60 * 1000;
 export const SESSION_DAYS = 365;
 const INVITE_DAYS = 7;
 
-// Jede Berechnung braucht 64 MB, deshalb nacheinander.
+// Jede Berechnung braucht 64 MB, deshalb nacheinander und mit kurzer Schlange.
+const MAX_WAITING = 8;
+let waiting = 0;
 let queue: Promise<unknown> = Promise.resolve();
-function key(password: string, salt: Buffer): Promise<Buffer> {
+async function key(password: string, salt: Buffer): Promise<Buffer> {
+  if (waiting >= MAX_WAITING) throw new Fail(503, 'Gerade ist viel los. Versuch es gleich noch einmal.');
+  waiting++;
   const run = queue.then(() => derive(password.normalize('NFKC'), salt, 32, OPTIONS));
-  queue = run.catch(() => {});
+  queue = run.catch(() => {}).finally(() => waiting--);
   return run;
 }
 
@@ -56,6 +61,7 @@ export function endSession(db: DatabaseSync, token: string) {
 
 export function createInvite(db: DatabaseSync, options: { user?: number; admin?: boolean } = {}) {
   const token = newToken();
+  if (options.user) db.prepare('DELETE FROM invites WHERE user = ?').run(options.user); // nur der neueste Link gilt
   db.prepare('INSERT INTO invites VALUES (?, ?, ?, ?)').run(
     digest(token), options.user ?? null, options.admin ? 1 : 0, Date.now() + INVITE_DAYS * DAY);
   return token;

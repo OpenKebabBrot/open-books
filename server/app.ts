@@ -1,13 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import sirv from 'sirv';
 import * as auth from './auth.ts';
-import { addBook, changeBook, Fail, listBooks, listLog, removeBook } from './books.ts';
+import { Fail } from './fail.ts';
+import { addBook, changeBook, listBooks, listLog, removeBook } from './books.ts';
 import { limiter, visitor } from './limit.ts';
 import { COVER, fetchCover, search } from './lookup.ts';
 
@@ -21,6 +22,7 @@ const HEADERS = {
   'permissions-policy': 'camera=(self), microphone=(), geolocation=()',
   'strict-transport-security': 'max-age=31536000',
 };
+const MAX_COVERS = 3000;
 const TOO_FAST = 'Zu viele Versuche, warte ein paar Minuten.';
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -51,18 +53,34 @@ export function createApp(db: DatabaseSync, dir: string, proxy?: string) {
   const wrongInvite = limiter(20, 10 * 60 * 1000);
   const requests = limiter(600, 60_000);
   const lookups = limiter(60, 60_000); // Rücksicht auf DNB und Open Library
+  const newCovers = limiter(150, 5 * 60 * 1000); // je Konto
+  const isbnCovers = limiter(90, 5 * 60 * 1000); // für alle: Open Library erlaubt 100 je Adresse
   const loading = new Map<string, Promise<Buffer | null>>();
 
-  async function cover(ref: string) {
+  // Cover lassen sich neu laden: ist der Ordner voll, fliegen die ältesten raus.
+  async function trimCovers() {
+    const folder = join(dir, 'covers');
+    const names = await readdir(folder);
+    if (names.length <= MAX_COVERS) return;
+    const aged = await Promise.all(names.map(async (name) => ({ name, at: (await stat(join(folder, name)).catch(() => null))?.mtimeMs ?? 0 })));
+    aged.sort((a, b) => a.at - b.at);
+    for (const { name } of aged.slice(0, names.length - MAX_COVERS + 100)) await rm(join(folder, name), { force: true });
+  }
+
+  async function cover(ref: string, user: number) {
     const file = join(dir, 'covers', `${ref}.jpg`);
     if (existsSync(file)) return readFile(file);
     let job = loading.get(ref);
     if (!job) {
+      if (newCovers.full(String(user)) || loading.size >= 10 || (ref.startsWith('isbn-') && isbnCovers.full('all'))) throw new Fail(503, 'Cover kommt später.');
+      newCovers.hit(String(user));
+      if (ref.startsWith('isbn-')) isbnCovers.hit('all');
       job = fetchCover(ref)
         .then(async (data) => {
           const part = `${file}.${randomUUID()}`;
           await writeFile(part, data ?? ''); // leer = es gibt keins, nicht jedes Mal neu fragen
           await rename(part, file);
+          await trimCovers();
           return data;
         })
         .finally(() => loading.delete(ref));
@@ -95,7 +113,7 @@ export function createApp(db: DatabaseSync, dir: string, proxy?: string) {
       wrongName.hit(key);
       const user = db.prepare('SELECT id, password FROM users WHERE key = ?').get(key) as { id: number; password: string } | undefined;
       if (!(await auth.checkPassword(given, user?.password))) throw new Fail(401, 'Name oder Passwort stimmt nicht.');
-      wrong.clear(ip);
+      wrong.undo(ip);
       wrongName.clear(key);
       res.setHeader('set-cookie', cookie(auth.createSession(db, user!.id), auth.SESSION_DAYS));
       return {};
@@ -159,7 +177,7 @@ export function createApp(db: DatabaseSync, dir: string, proxy?: string) {
         if (q.length > 200) throw new Fail(400, 'Die Suche ist zu lang.');
         if (lookups.full(ip)) throw new Fail(429, TOO_FAST);
         lookups.hit(ip);
-        return search(q).catch((e) => {
+        return search(q, async (ref) => !!(await cover(ref, user.id))?.length).catch((e) => {
           console.error(String(e));
           throw new Fail(502, 'Die Buchsuche ist gerade nicht erreichbar.');
         });
@@ -172,7 +190,8 @@ export function createApp(db: DatabaseSync, dir: string, proxy?: string) {
 
     const ref = /^\/api\/cover\/([\w-]+)$/.exec(url.pathname)?.[1];
     if (ref && method === 'GET' && COVER.test(ref)) {
-      const data = await cover(ref).catch((e) => {
+      const data = await cover(ref, user.id).catch((e) => {
+        if (e instanceof Fail) throw e;
         console.error(String(e));
         throw new Fail(502, 'Cover nicht erreichbar.');
       });
@@ -225,7 +244,7 @@ export function createApp(db: DatabaseSync, dir: string, proxy?: string) {
   });
   http.requestTimeout = 30_000;
   const sweep = () => {
-    for (const l of [wrong, wrongName, wrongInvite, requests, lookups]) l.sweep();
+    for (const l of [wrong, wrongName, wrongInvite, requests, lookups, newCovers, isbnCovers]) l.sweep();
   };
   return { http, sweep };
 }

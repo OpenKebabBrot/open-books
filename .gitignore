@@ -1,8 +1,9 @@
 node_modules/
 dist/
 data/
-.env
+.env*
 *.db
+*.db-*
 *.log
 # interne Planung und Skizzen
 PLAN.md

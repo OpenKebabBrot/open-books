@@ -20,6 +20,10 @@ Die Anmeldung und die Kamera brauchen HTTPS (außer auf localhost). In `.env`: `
 
 ## Daten
 
-Alles liegt in `DATA_DIR`: `books.db`, Cover und tägliche Backups der letzten 14 Tage. Die Backups liegen auf derselben Festplatte, eine Kopie woanders ist sinnvoll. Wiederherstellen: Container stoppen, `books.db-wal` und `books.db-shm` löschen, Backup nach `books.db` kopieren, starten.
+Alles liegt in `DATA_DIR`: `books.db`, Cover und tägliche Backups der letzten 14 Tage. Die Backups liegen auf derselben Festplatte, eine Kopie woanders ist sinnvoll. Wiederherstellen: Container stoppen, `books.db-wal` und `books.db-shm` löschen, Backup nach `books.db` kopieren, starten. Danach gelten alte Sitzungen, Links und Passwörter aus dem Backup wieder; wer sicher gehen will, leert vorher die Tabellen `sessions` und `invites`.
 
 Buchdaten: [Deutsche Nationalbibliothek](https://www.dnb.de) und [Open Library](https://openlibrary.org), dort auch die Cover. Suchanfragen gehen vom Server dorthin, ohne Namen oder Konto.
+
+## Lizenz
+
+[MIT](LICENSE)

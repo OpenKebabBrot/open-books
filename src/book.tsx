@@ -1,79 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, changeBook, removeBook, type Book } from './api.ts';
+import { useState } from 'react';
+import { removeBook, type Book } from './api.ts';
+import * as saver from './saver.ts';
 import { Cover, Field, go, Icon, message, SHELF_KEYS, SHELF_NAMES, today, type Shelf } from './ui.tsx';
 
-// Sammelt Änderungen und schickt sie kurz danach, immer nacheinander.
-function useSaver(id: number, onSaved: () => void) {
-  const pending = useRef<Partial<Book>>({});
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const running = useRef<Promise<void>>(Promise.resolve());
-  const [status, setStatus] = useState('');
-  const [error, setError] = useState('');
-
-  const flush = useCallback(() => {
-    clearTimeout(timer.current);
-    running.current = running.current.then(async () => {
-      const change = pending.current;
-      if (!Object.keys(change).length) return;
-      pending.current = {};
-      try {
-        await changeBook(id, change);
-        setError('');
-        if (!Object.keys(pending.current).length) setStatus('Gespeichert');
-        onSaved();
-      } catch (e) {
-        // Nichts verlieren: neuere Eingaben gehen vor, der Rest wartet auf den nächsten Versuch.
-        pending.current = { ...change, ...pending.current };
-        if (e instanceof ApiError && e.status === 404) pending.current = {};
-        setStatus('');
-        setError(message(e));
-      }
-    });
-    return running.current;
-  }, [id, onSaved]);
-
-  const save = (change: Partial<Book>) => {
-    pending.current = { ...pending.current, ...change };
-    setStatus('Speichert …');
-    clearTimeout(timer.current);
-    timer.current = setTimeout(flush, 700);
-  };
-
-  useEffect(() => {
-    const onHide = () => void (document.visibilityState === 'hidden' && flush());
-    document.addEventListener('visibilitychange', onHide);
-    return () => {
-      document.removeEventListener('visibilitychange', onHide);
-      void flush();
-    };
-  }, [flush]);
-  return { save, flush, status, error, drop: () => { clearTimeout(timer.current); pending.current = {}; return running.current; } };
-}
-
 export function BookView({ book, offline, onChange }: { book: Book; offline: boolean; onChange: () => Promise<void> }) {
-  const [draft, setDraft] = useState(book);
-  const { save, flush, status, error, drop } = useSaver(book.id, onChange);
+  saver.useSaver();
+  const open = saver.changes(book.id);
+  const draft = { ...book, ...open };
+  const error = saver.errorOf(book.id);
+  const [touched, setTouched] = useState(false);
   const [removeError, setRemoveError] = useState('');
+  const status = error || !touched ? '' : Object.keys(open).length ? 'Speichert …' : 'Gespeichert';
 
-  const edit = (change: Partial<Book>) => setDraft((d) => ({ ...d, ...change }));
   const set = (change: Partial<Book>) => {
-    edit(change);
-    save(change);
+    setTouched(true);
+    saver.save(book.id, change);
   };
-  // Leere Pflichtfelder erst gar nicht abschicken.
-  const text = (field: 'title' | 'author' | 'notes', value: string) => (field === 'title' && !value.trim() ? edit({ title: value }) : set({ [field]: value }));
   const numeric = (field: 'page' | 'pages', value: string) => {
     const n = value === '' ? null : Math.max(0, Math.floor(Number(value)));
     set(field === 'page' ? { page: n ?? 0 } : { pages: n || null });
   };
+  // Das Enddatum bleibt beim Umstellen erhalten, sonst verfälscht ein Versehen die Statistik.
   const move = (shelf: Shelf) =>
-    set({ shelf, ...(shelf === 'read' ? { finished: draft.finished ?? today() } : { finished: null }), ...(shelf === 'reading' && !draft.started && { started: today() }) });
+    set({ shelf, ...(shelf === 'read' && !draft.finished && { finished: today() }), ...(shelf === 'reading' && !draft.started && !draft.finished && { started: today() }) });
 
   async function remove() {
     if (!confirm(`„${book.title}“ wirklich löschen? Notizen und Lesestand sind dann weg.`)) return;
     try {
-      await drop();
       await removeBook(book.id);
+      saver.drop(book.id);
       await onChange();
       go('regal');
     } catch (e) {
@@ -93,7 +48,7 @@ export function BookView({ book, offline, onChange }: { book: Book; offline: boo
           <p className="saved" role="status">{status}</p>
         </div>
       </div>
-      {error && <p className="error" role="alert">{error} <button className="text-btn" type="button" onClick={() => void flush()}>Erneut versuchen</button></p>}
+      {error && <p className="error" role="alert">{error} <button className="text-btn" type="button" onClick={() => void saver.flush()}>Erneut versuchen</button></p>}
       <fieldset disabled={offline}>
         <Field label="Regal">
           <select value={draft.shelf} onChange={(e) => move(e.target.value as Shelf)}>
@@ -113,7 +68,7 @@ export function BookView({ book, offline, onChange }: { book: Book; offline: boo
             {draft.shelf === 'reading' && (
               <div className="after-progress">
                 <Field label="Ich bin auf Seite"><input type="number" inputMode="numeric" min={0} max={draft.pages ?? undefined} value={draft.page || ''} placeholder="0" onChange={(e) => numeric('page', e.target.value)} /></Field>
-                <button className="secondary full" type="button" onClick={() => move('read')}>Zu Ende gelesen</button>
+                <button className="secondary full" type="button" onClick={() => set({ shelf: 'read', finished: today() })}>Zu Ende gelesen</button>
               </div>
             )}
           </section>
@@ -139,13 +94,13 @@ export function BookView({ book, offline, onChange }: { book: Book; offline: boo
 
         <section className="detail-section">
           <h2>Notizen</h2>
-          <div className="field"><textarea aria-label="Notizen" rows={5} maxLength={20000} value={draft.notes} placeholder="Gedanken, Lieblingsstellen, Zitate …" onChange={(e) => text('notes', e.target.value)} /></div>
+          <div className="field"><textarea aria-label="Notizen" rows={5} maxLength={20000} value={draft.notes} placeholder="Gedanken, Lieblingsstellen, Zitate …" onChange={(e) => set({ notes: e.target.value })} /></div>
         </section>
 
         <section className="detail-section">
           <h2>Angaben zum Buch</h2>
-          <Field label="Titel"><input value={draft.title} maxLength={300} onChange={(e) => text('title', e.target.value)} /></Field>
-          <Field label="Autorin oder Autor"><input value={draft.author} maxLength={200} onChange={(e) => text('author', e.target.value)} /></Field>
+          <Field label="Titel"><input value={draft.title} maxLength={300} onChange={(e) => set({ title: e.target.value })} /></Field>
+          <Field label="Autorin oder Autor"><input value={draft.author} maxLength={200} onChange={(e) => set({ author: e.target.value })} /></Field>
           <div className="row">
             <Field label="Seitenzahl"><input type="number" inputMode="numeric" min={1} value={draft.pages ?? ''} onChange={(e) => numeric('pages', e.target.value)} /></Field>
             <Field label="Farbe im Regal"><input type="color" value={draft.color} onChange={(e) => set({ color: e.target.value })} /></Field>

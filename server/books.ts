@@ -1,14 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { SHELVES, type Book, type LogEntry, type Shelf } from './db.ts';
+import { Fail } from './fail.ts';
 import { COVER, toIsbn13 } from './lookup.ts';
 
-export class Fail extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 const MAX_BOOKS = 5000;
 const FIELDS = ['isbn', 'title', 'author', 'pages', 'shelf', 'page', 'started', 'finished', 'rating', 'notes', 'color', 'cover'] as const;
@@ -66,7 +60,6 @@ const CHECK: { [K in (typeof FIELDS)[number]]: (v: unknown) => Book[K] } = {
 function merge<T extends Omit<Book, 'id'>>(old: T, input: Record<string, unknown>): T {
   const next: any = { ...old };
   for (const field of FIELDS) if (Object.hasOwn(input, field)) next[field] = CHECK[field](input[field]);
-  if (next.shelf !== 'read') next.finished = null;
   if (next.pages && next.page > next.pages) throw new Fail(400, `Das Buch hat nur ${next.pages} Seiten.`);
   if (next.started && next.finished && next.finished < next.started) throw new Fail(400, 'Das Ende liegt vor dem Anfang.');
   return next;
@@ -84,7 +77,20 @@ export function getBook(db: DatabaseSync, user: number, id: number): Book {
 }
 
 function addLog(db: DatabaseSync, book: number, day: string, pages: number) {
-  if (pages) db.prepare('INSERT INTO log VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET pages = pages + excluded.pages').run(book, day, pages);
+  if (pages > 0) db.prepare('INSERT INTO log VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET pages = pages + excluded.pages').run(book, day, pages);
+}
+
+// Seitenstand nach unten korrigiert: zuletzt gezählte Seiten zurücknehmen.
+// Bei einem beendeten Buch beginnt erneutes Lesen, das erste Lesen bleibt gezählt.
+function takeBack(db: DatabaseSync, book: Book, pages: number) {
+  const entries = db.prepare('SELECT day, pages FROM log WHERE book = ? AND day > ? ORDER BY day DESC').all(book.id, book.finished ?? '-') as { day: string; pages: number }[];
+  const before = book.finished ? undefined : (db.prepare("SELECT day, pages FROM log WHERE book = ? AND day = ''").get(book.id) as { day: string; pages: number } | undefined);
+  for (const entry of before ? [...entries, before] : entries) {
+    const taken = Math.min(pages, entry.pages);
+    db.prepare('UPDATE log SET pages = pages - ? WHERE book = ? AND day = ?').run(taken, book.id, entry.day);
+    pages -= taken;
+  }
+  db.prepare('DELETE FROM log WHERE book = ? AND pages = 0').run(book.id);
 }
 
 function transaction<T>(db: DatabaseSync, run: () => T): T {
@@ -117,7 +123,8 @@ export function changeBook(db: DatabaseSync, user: number, id: number, input: Re
   const book = merge(old, input);
   return transaction(db, () => {
     db.prepare(`UPDATE books SET ${FIELDS.map((f) => `${f} = ?`).join(', ')} WHERE id = ? AND user = ?`).run(...FIELDS.map((f) => book[f]), id, user);
-    addLog(db, id, today(), book.page - old.page);
+    if (book.page < old.page) takeBack(db, old, old.page - book.page);
+    else addLog(db, id, today(), book.page - old.page);
     return getBook(db, user, id);
   });
 }

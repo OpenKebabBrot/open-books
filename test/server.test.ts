@@ -82,11 +82,17 @@ test('Bücher: Seitenstand, Prüfungen, Löschen', async () => {
   await call(c, 'PATCH', `/books/${book.id}`, { page: 35 });
   const { data: state } = await call(c, 'GET', '/state');
   assert.deepEqual(state.log.map((l: any) => [l.day === '', l.pages]).sort(), [[false, 25], [true, 10]]);
+  await call(c, 'PATCH', `/books/${book.id}`, { page: 4 });
+  assert.deepEqual((await call(c, 'GET', '/state')).data.log.map((l: any) => [l.day, l.pages]), [['', 4]]);
   for (const bad of [{ page: 101 }, { page: -1 }, { title: ' ' }, { shelf: 'x' }, { started: '2026-02-30' }, { rating: 6 }, { cover: '../../x' }, { color: 'red;' }, { isbn: '123' }, { pages: '5' }])
     assert.equal((await call(c, 'PATCH', `/books/${book.id}`, bad)).status, 400, JSON.stringify(bad));
   assert.equal((await call(c, 'PATCH', `/books/${book.id}`, { shelf: 'read', started: '2026-12-05', finished: '2026-12-01' })).status, 400);
   assert.equal((await call(c, 'PATCH', `/books/${book.id}`, { shelf: 'read', finished: '2026-12-24' })).data.finished, '2026-12-24');
-  assert.equal((await call(c, 'PATCH', `/books/${book.id}`, { shelf: 'want' })).data.finished, null);
+  assert.equal((await call(c, 'PATCH', `/books/${book.id}`, { shelf: 'reading' })).data.finished, '2026-12-24');
+  await call(c, 'PATCH', `/books/${book.id}`, { finished: '2026-03-01', page: 100 });
+  const { data: { log } } = await call(c, 'GET', '/state');
+  await call(c, 'PATCH', `/books/${book.id}`, { finished: '2099-01-01', page: 5 });
+  assert.deepEqual((await call(c, 'GET', '/state')).data.log, log.filter((l: any) => l.day === '').concat([{ book: book.id, day: log[1].day, pages: 1 }]));
   assert.equal((await call(c, 'DELETE', `/books/${book.id}`)).status, 200);
   assert.deepEqual((await call(c, 'GET', '/state')).data.log, []);
 });
@@ -115,9 +121,19 @@ test('Abmelden, neues Passwort, Sperre nach vielen falschen Versuchen', async ()
   assert.equal((await call(before, 'GET', '/state')).status, 401);
   assert.equal((await call(before, 'POST', '/login', { name: 'Emma', password: 'geheim123' })).status, 401);
   assert.equal((await call(before, 'POST', '/login', { name: ' emma ', password: 'neues-passwort' })).status, 200);
-  const tries = await Promise.all(Array.from({ length: 12 }, () => call({ cookie: '' }, 'POST', '/login', { name: 'Emma', password: 'falsch' })));
-  assert.equal(tries.filter((t) => t.status === 401).length, 10);
-  assert.equal(tries.filter((t) => t.status === 429).length, 2);
+  const second = (await call(admin, 'POST', '/invites', { user: users[0].id })).data.token;
+  await call(admin, 'POST', '/invites', { user: users[0].id });
+  assert.equal((await call({ cookie: '' }, 'POST', '/invite', { token: second })).status, 404);
+  const codes = [];
+  for (let i = 0; i < 11; i++) codes.push((await call({ cookie: '' }, 'POST', '/login', { name: 'Emma', password: 'falsch' })).status);
+  assert.deepEqual(codes, [...Array(9).fill(401), 429, 429]); // der falsche Versuch oben zählt mit
+});
+
+test('viele gleichzeitige Anmeldungen stauen sich nicht', async () => {
+  const { hashPassword } = await import('../server/auth.ts');
+  const results = await Promise.allSettled(Array.from({ length: 20 }, () => hashPassword('x')));
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 8);
+  await hashPassword('x');
 });
 
 test('Backup ist lesbar und behält 14 Tage', async () => {

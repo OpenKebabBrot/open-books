@@ -37,7 +37,7 @@ export function AddView({ books, offline, onChange }: { books: Book[]; offline: 
     setBusy(false);
   }
 
-  if (offline) return <><h1>Was kommt ins Regal?</h1><p className="sub">Zum Hinzufügen brauchst du eine Verbindung.</p></>;
+  if (offline && !picked) return <><h1>Was kommt ins Regal?</h1><p className="sub">Zum Hinzufügen brauchst du eine Verbindung.</p></>;
   if (picked) return <Confirm hit={picked} note={note} books={books} onBack={() => { setPicked(undefined); setNote(''); setMethod((m) => (m === 'search' ? m : undefined)); }} onChange={onChange} />;
 
   return (
@@ -110,7 +110,7 @@ function Confirm({ hit, note, books, onBack, onChange }: { hit: Hit; note: strin
         title, author, shelf,
         pages: Number(pages) || null,
         color: color ?? fallbackColor(title),
-        cover: color ? hit.cover : null,
+        cover: hit.cover,
         ...(shelf === 'reading' && { started: today(), page: Number(page) || 0 }),
         ...(shelf === 'read' && { finished: finished || null }),
       });

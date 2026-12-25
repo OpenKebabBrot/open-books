@@ -1,0 +1,9 @@
+node_modules/
+dist/
+data/
+.env
+*.db
+*.log
+# interne Planung und Skizzen
+PLAN.md
+design/

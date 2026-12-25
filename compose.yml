@@ -1,0 +1,16 @@
+name: open-books
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports: ["${BIND:-127.0.0.1}:8798:8798"]
+    environment: { HOST: 0.0.0.0, PORT: 8798, PROXY_IP: "${PROXY_IP:-}" }
+    volumes: ["${DATA_DIR:-./data}:/data"] # gehört Benutzer 1000, enthält alle Bücher und Backups
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 100
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }

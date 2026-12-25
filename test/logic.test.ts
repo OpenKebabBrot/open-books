@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dnbTitle, parseDnb, rank, toIsbn13 } from '../server/lookup.ts';
+import { dnbTitle, fetchCover, parseDnb, rank, toIsbn13 } from '../server/lookup.ts';
 import { boards, DECOR, GAP, spine, splitTitle } from '../src/shelf.ts';
 import { shiftPeriod, stats } from '../src/stats.ts';
 import { contrastToCream, spineColor } from '../src/color.ts';
@@ -73,4 +73,29 @@ test('Buchrücken bleiben lesbar, auch bei weißem Cover', () => {
     const hex = spineColor([...rgb, 255]);
     assert.ok(contrastToCream([1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))) >= 4.5, hex);
   }
+});
+
+test('Cover: erst DNB, dann Open Library, Ausfall gilt nicht als fehlend', async (t) => {
+  const jpeg = () => new Response(new Uint8Array([0xff, 0xd8, 1]));
+  const none = () => new Response('', { status: 404 });
+  let dnb: () => Response = jpeg;
+  let library: () => Response = none;
+  const asked: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const { hostname } = new URL(url);
+    asked.push(hostname);
+    return hostname === 'portal.dnb.de' ? dnb() : library();
+  });
+  const isbn = 'isbn-9783551551672';
+  assert.equal((await fetchCover(isbn, () => assert.fail('nicht nötig')))?.length, 3);
+  dnb = none;
+  assert.equal(await fetchCover(isbn, () => {}), null);
+  await assert.rejects(fetchCover(isbn, () => { throw new Error('Grenze'); }), /Grenze/);
+  dnb = () => new Response('', { status: 500 });
+  await assert.rejects(fetchCover(isbn, () => {}), /500/);
+  library = jpeg;
+  assert.equal((await fetchCover(isbn, () => {}))?.length, 3);
+  asked.length = 0;
+  await fetchCover('id-1', () => {});
+  assert.deepEqual(asked, ['covers.openlibrary.org']);
 });

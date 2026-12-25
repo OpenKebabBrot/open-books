@@ -1,4 +1,4 @@
-// Buchdaten: Deutsche Nationalbibliothek (deutsche Ausgaben) und Open Library (alles andere, Cover).
+// Buchdaten: Deutsche Nationalbibliothek (deutsche Ausgaben) und Open Library (alles andere). Cover von beiden.
 export type Hit = { isbn: string | null; title: string; author: string; pages: number | null; cover: string | null };
 
 const HEADERS = { 'user-agent': 'open-books (https://github.com/OpenKebabBrot/open-books)' };
@@ -130,9 +130,23 @@ export async function search(query: string, hasCover: (ref: string) => Promise<b
 
 export const COVER = /^(id-\d{1,12}|isbn-97[89]\d{10})$/;
 const MAX_COVER = 1024 * 1024;
-export async function fetchCover(ref: string): Promise<Buffer | null> {
+// askOpenLibrary wirft, wenn deren Abrufgrenze für ISBN erreicht ist.
+export async function fetchCover(ref: string, askOpenLibrary: () => void): Promise<Buffer | null> {
   const [kind, value] = ref.split('-');
-  const res = await fetch(`https://covers.openlibrary.org/b/${kind}/${value}-L.jpg?default=false`, { headers: HEADERS, signal: AbortSignal.timeout(15_000) });
+  let failed: unknown;
+  if (kind === 'isbn') {
+    // Die DNB hat fast alle deutschen Ausgaben, Open Library nur wenige.
+    const data = await image(`https://portal.dnb.de/opac/mvb/cover?isbn=${value}`).catch((e) => void (failed = e));
+    if (data) return data;
+    askOpenLibrary();
+  }
+  const data = await image(`https://covers.openlibrary.org/b/${kind}/${value}-L.jpg?default=false`);
+  if (!data && failed) throw failed; // sonst würde „kein Cover“ dauerhaft gemerkt
+  return data;
+}
+
+async function image(url: string): Promise<Buffer | null> {
+  const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(10_000) });
   if (res.status === 404) return null;
   if (!res.ok || !res.body) throw new Error(`Cover ${res.status}`);
   const parts: Uint8Array[] = [];

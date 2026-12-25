@@ -72,10 +72,12 @@ export function createApp(db: DatabaseSync, dir: string, proxy?: string) {
     if (existsSync(file)) return readFile(file);
     let job = loading.get(ref);
     if (!job) {
-      if (newCovers.full(String(user)) || loading.size >= 25 || (ref.startsWith('isbn-') && isbnCovers.full('all'))) throw new Fail(503, 'Cover kommt später.');
+      if (newCovers.full(String(user)) || loading.size >= 25) throw new Fail(503, 'Cover kommt später.');
       newCovers.hit(String(user));
-      if (ref.startsWith('isbn-')) isbnCovers.hit('all');
-      job = fetchCover(ref)
+      job = fetchCover(ref, () => {
+        if (isbnCovers.full('all')) throw new Fail(503, 'Cover kommt später.');
+        isbnCovers.hit('all');
+      })
         .then(async (data) => {
           const part = `${file}.${randomUUID()}`;
           await writeFile(part, data ?? ''); // leer = es gibt keins, nicht jedes Mal neu fragen
